@@ -37,20 +37,24 @@ USAGE="$BATS_TEST_DIRNAME/../overlay/etc/confconsole/services.txt"
 # HTTPS: the default site serves it in every mode, with the machine's
 # certificate, and the keel banner takes the scheme of its Web line from
 # this file (keel-core's keel_banner_web_scheme)
-@test "usage: the site comes first, HTTPS, by IPv6 and by IPv4, then Webmin and SSH" {
+@test "usage: the site comes first, HTTPS, by IPv6 and by IPv4, then the access network and SSH" {
     run cat "$USAGE"
     [ "${lines[0]}" = 'Web:        https://[$ipaddr6]' ]
-    [ "${lines[1]}" = 'Webmin:     https://[$ipaddr6]:12321' ]
+    [ "${lines[1]}" = 'Admin:      the access network: confconsole, Instance, Admin access' ]
     [ "${lines[2]}" = 'SSH/SFTP:   root@$ipaddr6 (port 22)' ]
     [ "${lines[3]}" = 'Web:        https://$ipaddr' ]
-    [ "${lines[4]}" = 'Webmin:     https://$ipaddr:12321' ]
-    [ "${lines[5]}" = 'SSH/SFTP:   root@$ipaddr (port 22)' ]
-    [ "${#lines[@]}" -eq 6 ]
+    [ "${lines[4]}" = 'SSH/SFTP:   root@$ipaddr (port 22)' ]
+    [ "${#lines[@]}" -eq 5 ]
 }
 
-# No web shell, which Keel dropped from Core (Keel-Linux/handbook#31)
+# No web shell, which Keel dropped from Core (Keel-Linux/handbook#31). The
+# Admin line is the line of Core, word for word (decision 0098), and is
+# longer: the commissioning of Core on 2026-11-27 shows it on one line of
+# the usage screen, which widens to the mark above the text.
 @test "usage: every line fits the screen and names no web shell" {
-    run awk 'length > 50' "$USAGE"
+    run awk 'length > 50 && !/^Admin: /' "$USAGE"
+    [ -z "$output" ]
+    run awk '/^Admin: / && length > 68' "$USAGE"
     [ -z "$output" ]
     run grep -c -i 'shell\|12320' "$USAGE"
     [ "$output" = 0 ]
@@ -171,13 +175,13 @@ teardown() {
     [[ "$output" == *"FATAL: /var/www/keel-default/50x.html"* ]]
 }
 
-# Core's recipe ships a usage screen of Webmin and SSH only; the web layer
+# Core's recipe ships a usage screen of the access network and SSH only; the web layer
 # must replace it, or the console never shows the site (screenshot 024),
 # and it must say HTTPS, which is what the site serves and what the banner
 # reads the scheme from
 
 @test "a usage screen that does not list the site fails the build" {
-    printf '%s\n' 'Webmin:     https://[$ipaddr6]:12321' 'SSH/SFTP:   root@$ipaddr6 (port 22)' \
+    printf '%s\n' 'Admin:      the access network: confconsole, Instance, Admin access' 'SSH/SFTP:   root@$ipaddr6 (port 22)' \
         > "$ROOT/etc/confconsole/services.txt"
     run bash "$CONF"
     [ "$status" -eq 1 ]
