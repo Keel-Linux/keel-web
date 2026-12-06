@@ -311,6 +311,104 @@ server_header() {
     site_linked
 }
 
+# Decision 0045, section 10 A: the check address of a pair goes to keel's
+# socket, before Anubis. keel is a stand-in here, so nothing answers on
+# the socket: nginx answers 503 itself. A stand-in responder made with
+# systemd-socket-activate then answers as keel does, and its answer comes
+# through unchanged.
+CHECK=/.well-known/keel/primary
+CHECK_SOCK=/run/keel/primary-check.sock
+
+# a responder on keel's socket that answers STATUS with BODY
+start_responder() {
+    local status=$1 body=$2
+    stop_responder
+    mkdir -p /run/keel
+    systemd-run --quiet --collect --unit=keel-web-check-stub \
+        systemd-socket-activate --inetd --accept -l "$CHECK_SOCK" \
+        sh -c 'while IFS= read -r line; do [ "$line" = "$(printf "\r")" ] && break; done
+printf "HTTP/1.0 %s\r\nContent-Type: text/plain\r\nCache-Control: max-age=600\r\n\r\n%s\n" "$0" "$1"' \
+        "$status" "$body"
+    local i
+    for i in $(seq 50); do
+        if [ -S "$CHECK_SOCK" ]; then
+            # as keel-primary-check.socket makes it: nginx's workers
+            # (www-data) connect to it
+            chmod 0666 "$CHECK_SOCK"
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+stop_responder() {
+    # a transient unit stopped by SIGTERM can stay failed and keep its
+    # name: reset it, so the next responder can take the name again
+    systemctl stop keel-web-check-stub.service 2>/dev/null || :
+    systemctl reset-failed keel-web-check-stub.service 2>/dev/null || :
+    rm -f "$CHECK_SOCK"
+}
+
+# the status line, the headers and the body of URL, following nothing;
+# the headers in lower case, as HTTP/2 sends them
+whole() {
+    curl -sk -i "$@" | tr '[:upper:]' '[:lower:]'
+}
+
+@test "the check address with no keel answering: 503 from nginx, on both schemes, no redirect, never cached" {
+    stop_responder
+    site_linked
+    local url
+    for url in "http://$HOST$CHECK" "https://$HOST$CHECK" "http://127.0.0.1$CHECK"; do
+        eventually_code 503 "$url"
+        run whole "$url"
+        [[ "$output" == *"cache-control: no-store"* ]]
+        [[ "$output" == *"not the writable primary of its pair"* ]]
+        [[ "$output" != *"<html"* ]]
+        [[ "$output" != *"location:"* ]]
+    done
+}
+
+@test "the check address: keel's answers come through unchanged, never cached" {
+    start_responder "200 OK" "keel-primary 0123456789abcdef0123456789abcdef"
+    eventually_code 200 "https://$HOST$CHECK"
+    run whole "https://$HOST$CHECK"
+    [[ "$output" == *"keel-primary 0123456789abcdef0123456789abcdef"* ]]
+    [[ "$output" == *"cache-control: no-store"* ]]
+    [[ "$output" != *"max-age"* ]]
+    [ "$(body "http://$HOST$CHECK")" = "keel-primary 0123456789abcdef0123456789abcdef" ]
+    stop_responder
+    start_responder "503 Service Unavailable" "not the writable primary of its pair"
+    eventually_code 503 "https://$HOST$CHECK"
+    run body "https://$HOST$CHECK"
+    [ "$output" = "not the writable primary of its pair" ]
+    stop_responder
+}
+
+@test "behind Anubis, the check address is answered before Anubis" {
+    run "$HOOK" enabled
+    [ "$status" -eq 0 ]
+    front_linked
+    # Anubis is not running here: the rest of the site answers 502
+    eventually_code 502 "https://$HOST/"
+    for url in "http://$HOST$CHECK" "https://$HOST$CHECK"; do
+        eventually_code 503 "$url"
+        run body "$url"
+        [ "$output" = "not the writable primary of its pair" ]
+    done
+    start_responder "200 OK" "keel-primary 0123456789abcdef0123456789abcdef"
+    eventually_code 200 "https://$HOST$CHECK"
+    [ "$(body "https://$HOST$CHECK")" = "keel-primary 0123456789abcdef0123456789abcdef" ]
+    [ "$(code "https://$HOST$CHECK?x=1")" = 200 ]
+    # a path beside it still goes to Anubis
+    [ "$(code "https://$HOST$CHECK/x")" = 502 ]
+    stop_responder
+    run "$HOOK" disabled
+    [ "$status" -eq 0 ]
+    site_linked
+}
+
 # Decision 0079: a certificate that a CA issued makes port 80 redirect to
 # HTTPS, by keel-web-http.path alone, and the self-signed one back makes
 # it serve again. Only cert.crt changes: the default site serves TLS from
@@ -363,6 +461,8 @@ eventually_serves() {
     [ "$(body "http://$HOST/.well-known/acme-challenge/site-test-token")" = token-value ]
     [ "$(code "http://$HOST/.well-known/acme-challenge/no-such-token")" = 404 ]
     rm -f /var/lib/dehydrated/acme-challenges/site-test-token
+    # the check address of a pair (decision 0045) is never redirected
+    [ "$(code "http://$HOST$CHECK")" = 503 ]
     # the loopback and 443 still serve the site
     [ "$(code 'http://127.0.0.1/')" = 200 ]
     [ "$(code 'http://[::1]/keel-health')" = 204 ]
@@ -411,6 +511,7 @@ put_self_pair() {
     [ "$(body "http://$HOST/.well-known/acme-challenge/site-test-token")" = token-value ]
     [ "$(code "http://$HOST/.well-known/acme-challenge/no-such-token")" = 404 ]
     rm -f /var/lib/dehydrated/acme-challenges/site-test-token
+    [ "$(code "http://$HOST$CHECK")" = 503 ]
     # the loopback goes to Anubis (not running here: 502), never redirected
     [ "$(code 'http://127.0.0.1/')" = 502 ]
     [ "$(code 'http://[::1]/keel-health')" = 204 ]
