@@ -20,6 +20,7 @@ ANUBIS_DROPIN=usr/lib/systemd/system/anubis@keel.service.d/keel-web.conf
 SITE_SNIPPET=etc/nginx/snippets/keel-web-site.conf
 FRONT_SNIPPET=etc/nginx/snippets/keel-web-front.conf
 ACME_SNIPPET=etc/nginx/snippets/keel-web-acme.conf
+PRIMARY_SNIPPET=etc/nginx/snippets/keel-web-primary.conf
 SCHEME_CONF=etc/nginx/conf.d/keel-web-scheme.conf
 HTTP_MODE=usr/lib/keel-web/http-mode
 DEBIAN_TEXT="# Debian's default server, as nginx-common ships it"
@@ -85,13 +86,14 @@ listed() {
     cmp "$PACKAGE_DIR/nginx/keel-web-site.conf" "$BUILD/root/$SITE_SNIPPET"
     cmp "$PACKAGE_DIR/nginx/keel-web-front.conf" "$BUILD/root/$FRONT_SNIPPET"
     cmp "$PACKAGE_DIR/nginx/keel-web-acme.conf" "$BUILD/root/$ACME_SNIPPET"
+    cmp "$PACKAGE_DIR/nginx/keel-web-primary.conf" "$BUILD/root/$PRIMARY_SNIPPET"
     cmp "$PACKAGE_DIR/nginx/keel-web-scheme.conf" "$BUILD/root/$SCHEME_CONF"
     run listed "$SITE"
     [[ "$output" == "-rw-r--r-- root/root "* ]]
     run listed "$FRONT"
     [[ "$output" == "-rw-r--r-- root/root "* ]]
     run bash -c "dpkg-deb -I '$DEB' conffiles | sort"
-    [ "$output" = "$(printf '/%s\n' "$FRONT" "$SITE" "$ACME_SNIPPET" "$FRONT_SNIPPET" "$SITE_SNIPPET" "$SCHEME_CONF" | sort)" ]
+    [ "$output" = "$(printf '/%s\n' "$FRONT" "$SITE" "$ACME_SNIPPET" "$PRIMARY_SNIPPET" "$FRONT_SNIPPET" "$SITE_SNIPPET" "$SCHEME_CONF" | sort)" ]
 }
 
 @test "the pages of the default site are installed under /usr/share, never /var/www" {
@@ -140,7 +142,7 @@ listed() {
     [ "$status" -eq 0 ]
     expected="$(printf '%s\n' "./$SITE" "./$FRONT" "./$HOOK" "./$DROPIN" \
         "./$PAGES/index.html" "./$PAGES/404.html" "./$PAGES/50x.html" \
-        "./$SITE_SNIPPET" "./$FRONT_SNIPPET" "./$ACME_SNIPPET" "./$SCHEME_CONF" \
+        "./$SITE_SNIPPET" "./$FRONT_SNIPPET" "./$ACME_SNIPPET" "./$PRIMARY_SNIPPET" "./$SCHEME_CONF" \
         "./$HTTP_MODE" "./$ANUBIS_DROPIN" \
         ./usr/share/keel-web/http-redirect.conf ./usr/share/keel-web/anubis-http.env \
         ./usr/lib/systemd/system/keel-web-http.service \
@@ -219,9 +221,26 @@ listed() {
     [ "$output" = $'COOKIE_SECURE=false\nCOOKIE_SAME_SITE=Lax\nCOOKIE_PARTITIONED=false' ]
 }
 
-@test "http-redirect.conf redirects every path but ACME's http-01 challenges to HTTPS" {
+@test "http-redirect.conf redirects every path but ACME's http-01 challenges and the check address to HTTPS" {
     run grep -v -e '^#' -e '^$' "$BUILD/root/usr/share/keel-web/http-redirect.conf"
-    [ "$output" = $'if ($uri !~ "^/\\.well-known/acme-challenge/") {\n\treturn 301 https://$host$request_uri;\n}' ]
+    [ "$output" = $'if ($uri !~ "^/\\.well-known/(acme-challenge/|keel/primary$)") {\n\treturn 301 https://$host$request_uri;\n}' ]
+}
+
+# Decision 0045, section 10 A: the check address goes to keel's socket
+# before Anubis, never redirects, and is 503 when keel gives no answer
+@test "the check address is an exact location to keel's socket, 503 when keel gives no answer, never cached" {
+    run grep -v -e '^[[:space:]]*#' -e '^$' "$PACKAGE_DIR/nginx/keel-web-primary.conf"
+    [ "$output" = $'location = /.well-known/keel/primary {\n\tproxy_pass http://unix:/run/keel/primary-check.sock;\n\tproxy_redirect off;\n\tproxy_connect_timeout 1s;\n\tproxy_send_timeout 1s;\n\tproxy_read_timeout 1s;\n\tproxy_intercept_errors off;\n\tproxy_hide_header Cache-Control;\n\tadd_header Cache-Control "no-store" always;\n\terror_page 502 504 = @keel_web_not_primary;\n}\nlocation @keel_web_not_primary {\n\tdefault_type text/plain;\n\tadd_header Cache-Control "no-store" always;\n\treturn 503 "not the writable primary of its pair\\n";\n}' ]
+}
+
+@test "the front of Anubis and the default site include the check address" {
+    run grep -c '^include /etc/nginx/snippets/keel-web-primary.conf;$' "$PACKAGE_DIR/nginx/keel-web-front.conf"
+    [ "$output" = 1 ]
+    run grep -c '^include /etc/nginx/snippets/keel-web-primary.conf;$' "$PACKAGE_DIR/nginx/keel-web-site.conf"
+    [ "$output" = 1 ]
+    # before the front's catch-all location, which sends to Anubis
+    front="$PACKAGE_DIR/nginx/keel-web-front.conf"
+    [ "$(grep -n 'keel-web-primary.conf' "$front" | cut -d: -f1)" -lt "$(grep -n '^location / {' "$front" | cut -d: -f1)" ]
 }
 
 @test "the redirect's directory is shipped empty: port 80 serves until http-mode links it" {

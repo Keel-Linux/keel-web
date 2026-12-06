@@ -1,3 +1,17 @@
+keel-web (0.4.5) trixie; urgency=medium
+
+  * The check address of a pair, /.well-known/keel/primary (handbook
+    decision 0045, section 10 A; Keel-Linux/keel-web#40). A new conffile
+    /etc/nginx/snippets/keel-web-primary.conf passes the path to keel's
+    socket /run/keel/primary-check.sock (keel 0.23.122), before Anubis:
+    the front of Anubis and the default site include it. When keel gives
+    no answer, nginx answers 503 itself. Each answer has Cache-Control
+    no-store. Port 80 does not redirect the path when a CA's certificate
+    is in place: a redirect can take the check of a DNS server to the
+    other node.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Sun, 06 Dec 2026 00:00:00 +0000
+
 keel-web (0.4.4) trixie; urgency=medium
 
   * /etc/nginx/conf.d/keel-web-scheme.conf, a conffile: a map that gives
