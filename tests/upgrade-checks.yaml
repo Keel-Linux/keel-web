@@ -1,0 +1,22 @@
+# The upgrade checks of this application (handbook decisions 0090 item 2
+# and 0102). The format and the check are bin/keel-upgrade-checks of
+# Keel-Linux/.github. The runner of 0090 does the checks of
+# tests/commission.yaml first (contract: true), then these checks, on a
+# node from the published image, before and after the upgrade by apt.
+application: web
+mode: cloud_simple
+contract: true
+checks:
+- name: site
+  covers:
+  - site
+  run: bash upgrade-checks.d/site.sh / 200 /keel-health 204
+  output: lines
+- name: nginx-config
+  covers:
+  - site
+  run: nginx -t
+not_applicable:
+  login: the default site of Keel Web has no login
+  write: the default site of Keel Web has no data of a user
+  upload: the application of this image stores no file of a user
